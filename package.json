@@ -1,0 +1,48 @@
+{
+    "name": "openalpha-desktop",
+    "productName": "OpenAlpha",
+    "version": "0.1.0",
+    "description": "OpenAlpha 桌面端——AI 交易助手（设备授权 + 云端连接）",
+    "main": "electron/main.js",
+    "license": "AGPL-3.0-only",
+    "author": "OpenAlpha Team",
+    "scripts": {
+        "start": "electron .",
+        "dist": "electron-builder --win nsis",
+        "dist:portable": "electron-builder --win portable"
+    },
+    "dependencies": {
+        "electron-updater": "6.3.9"
+    },
+    "devDependencies": {
+        "electron": "33.0.0",
+        "electron-builder": "25.1.0"
+    },
+    "build": {
+        "appId": "top.openalpha.desktop",
+        "productName": "OpenAlpha",
+        "files": [
+            "electron/**"
+        ],
+        "win": {
+            "icon": "electron/icon.png",
+            "target": [
+                {
+                    "target": "nsis",
+                    "arch": [
+                        "x64"
+                    ]
+                }
+            ]
+        },
+        "nsis": {
+            "oneClick": false,
+            "allowToChangeInstallationDirectory": true
+        },
+        "publish": {
+            "provider": "github",
+            "owner": "HaoTang9878",
+            "repo": "OpenAlpha-Desktop"
+        }
+    }
+}
