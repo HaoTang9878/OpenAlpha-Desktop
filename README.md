@@ -15,10 +15,14 @@ OpenAlpha 的桌面端——AI 交易助手（Agent 优先轻客户端）。
 - **全局快捷键**：`Ctrl/Cmd+Shift+O` 随时呼出/隐藏
 - **设备管理**：网页端「设置 → 设备会话 → 桌面应用授权设备」可随时吊销
 
-## 安装
+## 下载与安装
 
-从 [Releases](https://github.com/HaoTang9878/OpenAlpha-Desktop/releases) 下载最新的
-Windows 安装包（NSIS），双击安装。自动更新由 electron-updater 提供。
+最新版为 **v0.5.0**。
+
+- 从 [Releases](https://github.com/HaoTang9878/OpenAlpha-Desktop/releases) 下载
+  `OpenAlpha-Setup-0.5.0.exe`（Windows NSIS 安装包，x64）后双击安装。
+- 本地构建产物路径：`dist/OpenAlpha-Setup-0.5.0.exe`（`npm run dist` 生成）。
+- 自动更新由 electron-updater 提供：应用启动时检查，下载完成后在应用内提示「立即重启安装」。
 
 ## 开发
 

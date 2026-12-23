@@ -8,7 +8,7 @@
  *     - 首次启动走设备授权（RFC 8628 简化版）：
  *         主进程 POST /api/device/start → 窗口加载 /activate?dc=…
  *         → 用户登录并确认 → 主进程 poll 拿到长效凭证
- *         → safeStorage 加密存 userData → 进入 /ai-chat
+ *         → safeStorage 加密存 userData → 进入 /app/welcome
  *     - 后续启动用凭证 /api/device/refresh 静默续期（轮换语义）
  *     - 设备可在网页端「已授权设备」吊销
  *
@@ -45,6 +45,8 @@ const EXPRESS_PORT = 12345
 const READY_TIMEOUT_MS = 30000
 /** Windows 无边框窗口原生标题栏按钮覆盖层高度（与 web 端 DesktopTitleBar 对齐） */
 const TITLE_BAR_HEIGHT = 44
+/** 登录成功后的落地页：桌面欢迎页（英雄标题 + 三张入口卡 + 壁纸入口） */
+const POST_AUTH_PATH = '/app/welcome'
 const APP_PROTOCOL = 'openalpha'
 
 let mainWindow = null
@@ -354,11 +356,14 @@ function startDesktopEnhancements() {
 
 /** cloud 模式启动：续期或配对，然后进入 AI 对话主界面 */
 async function startCloudMode(win) {
+    // 托盘/全局快捷键在任何 cloud 启动路径都必须先就绪：关闭窗口会 hide 到托盘，
+    // 若托盘未创建（例如 device 端点缺失回退网页登录时）则窗口将无法恢复。
+    // 该函数幂等（内部判空），可在各路径重复调用。
+    startDesktopEnhancements()
     const accessToken = await trySilentRefresh()
     if (accessToken) {
         logToFile('[OpenAlpha] 设备凭证有效，进入主界面')
-        startDesktopEnhancements()
-        win.loadURL(CLOUD_URL + '/ai-chat')
+        win.loadURL(CLOUD_URL + POST_AUTH_PATH)
         return
     }
     // 发起配对：主进程 start → 窗口加载 /activate（用户登录+确认）
@@ -375,7 +380,7 @@ async function startCloudMode(win) {
         logToFile('[OpenAlpha] 已发起设备配对，加载授权页')
         win.loadURL(CLOUD_URL + verify_url)
         startPolling(device_code, win, () => {
-            win.loadURL(CLOUD_URL + '/ai-chat')
+            win.loadURL(CLOUD_URL + POST_AUTH_PATH)
         })
     } catch (e) {
         logToFile(`[OpenAlpha] 配对发起异常: ${e.message}，退回网页登录模式`)
