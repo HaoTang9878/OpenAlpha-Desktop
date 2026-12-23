@@ -43,6 +43,7 @@
             "provider": "github",
             "owner": "HaoTang9878",
             "repo": "OpenAlpha-Desktop"
-        }
+        },
+        "artifactName": "OpenAlpha-Setup-${version}.${ext}"
     }
 }
