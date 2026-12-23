@@ -31,9 +31,20 @@ ipcRenderer.on('openalpha:updater:status', (_event, status) => {
     }
 })
 
+/** 读取主进程真实版本；失败时退回构建期注入的 npm 版本 */
+function readAppVersion() {
+    try {
+        const version = ipcRenderer.sendSync('openalpha:app:version')
+        if (typeof version === 'string' && version.trim()) return version.trim()
+    } catch {
+        // 主进程尚未就绪时保持空串，走下面的构建期兜底
+    }
+    return process.env.npm_package_version || '0.0.0'
+}
+
 contextBridge.exposeInMainWorld('openalpha', {
     // 获取应用版本
-    version: process.env.npm_package_version || '1.0.0',
+    version: readAppVersion(),
     // 平台信息（前端可据此做平台判断）
     platform: process.platform,
     // 当前桌面端通过本地 HTTP 服务加载前端，优先使用 BrowserRouter

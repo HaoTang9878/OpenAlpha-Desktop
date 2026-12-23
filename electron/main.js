@@ -541,6 +541,13 @@ function registerWindowChromeIpc() {
     })
 }
 
+/** 向 preload 提供真实应用版本（打包态 npm_package_version 不一定存在） */
+function registerAppInfoIpc() {
+    ipcMain.on('openalpha:app:version', (event) => {
+        event.returnValue = app.getVersion()
+    })
+}
+
 function sendUpdaterStatus(status) {
     const win = mainWindow
     if (!win || win.isDestroyed()) return
@@ -672,7 +679,11 @@ if (!gotLock) {
     })
 
     app.whenReady().then(async () => {
+        if (process.platform === 'win32') {
+            app.setAppUserModelId('top.openalpha.desktop')
+        }
         registerProtocolClient()
+        registerAppInfoIpc()
         registerWindowChromeIpc()
         registerUpdaterIpc()
         const initialDeepLink = findDeepLinkArg(process.argv)

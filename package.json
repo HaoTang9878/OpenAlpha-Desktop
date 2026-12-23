@@ -1,8 +1,8 @@
 {
     "name": "openalpha-desktop",
     "productName": "OpenAlpha",
-    "version": "0.3.0",
-    "description": "OpenAlpha 桌面端——AI 交易助手（设备授权 + 云端连接）",
+    "version": "0.4.0",
+    "description": "OpenAlpha 桌面端——AI 交易助手（云端连接 · 桌面壁纸）",
     "main": "electron/main.js",
     "license": "AGPL-3.0-only",
     "author": "OpenAlpha Team",
