@@ -31,6 +31,7 @@ try {
 const {
     app, BrowserWindow, shell, safeStorage,
     Tray, Menu, Notification, globalShortcut,
+    ipcMain, nativeTheme,
 } = require('electron')
 const http = require('http')
 
@@ -42,6 +43,8 @@ const CLOUD_URL = (process.env.OPENALPHA_CLOUD_URL || 'https://openalpha.top')
 // Express 后端端口（仅 local 模式使用）
 const EXPRESS_PORT = 12345
 const READY_TIMEOUT_MS = 30000
+/** Windows 无边框窗口原生标题栏按钮覆盖层高度（与 web 端 DesktopTitleBar 对齐） */
+const TITLE_BAR_HEIGHT = 44
 
 /**
  * 写日志到文件（%APPDATA%/OpenAlpha/main.log + 系统临时目录）
@@ -308,7 +311,7 @@ async function startCloudMode(win) {
         })
         if (r.status !== 200) {
             logToFile(`[OpenAlpha] device/start 失败(${r.status})，退回网页登录模式`)
-            win.loadURL(CLOUD_URL + '/ai-chat')
+            win.loadURL(CLOUD_URL + '/login')
             return
         }
         const { device_code, verify_url } = r.body.data
@@ -319,7 +322,7 @@ async function startCloudMode(win) {
         })
     } catch (e) {
         logToFile(`[OpenAlpha] 配对发起异常: ${e.message}，退回网页登录模式`)
-        win.loadURL(CLOUD_URL + '/ai-chat')
+        win.loadURL(CLOUD_URL + '/login')
     }
 }
 
@@ -394,13 +397,120 @@ function waitForExpress() {
 
 // ── 窗口与生命周期 ─────────────────────────────
 
-function createWindow() {
-    const win = new BrowserWindow({
-        width: 1400,
-        height: 900,
-        minWidth: 1024,
-        minHeight: 700,
+function windowStatePath() {
+    return path.join(app.getPath('userData'), 'window-state.json')
+}
+
+function loadWindowState() {
+    try {
+        const raw = JSON.parse(fs.readFileSync(windowStatePath(), 'utf-8'))
+        if (raw && Number.isFinite(raw.width) && Number.isFinite(raw.height)) return raw
+    } catch {}
+    return null
+}
+
+function saveWindowState(win) {
+    try {
+        if (!win || win.isDestroyed()) return
+        const bounds = typeof win.getNormalBounds === 'function'
+            ? win.getNormalBounds()
+            : win.getBounds()
+        const payload = {
+            width: bounds.width,
+            height: bounds.height,
+            x: bounds.x,
+            y: bounds.y,
+            isMaximized: win.isMaximized(),
+        }
+        fs.mkdirSync(app.getPath('userData'), { recursive: true })
+        fs.writeFileSync(windowStatePath(), JSON.stringify(payload))
+    } catch {}
+}
+
+let splashWindow = null
+
+/** 启动页（无边框小窗）：品牌图标 + 启动中… + 进度条（对标 Minara 桌面启动画面） */
+function createSplashWindow() {
+    splashWindow = new BrowserWindow({
+        width: 420,
+        height: 460,
+        frame: false,
+        resizable: false,
+        movable: true,
+        center: true,
+        show: true,
+        backgroundColor: '#000000',
         title: 'OpenAlpha',
+        webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+        },
+    })
+    splashWindow.loadFile(path.join(__dirname, 'splash.html'))
+    splashWindow.on('closed', () => { splashWindow = null })
+    return splashWindow
+}
+
+function closeSplashWindow() {
+    if (splashWindow && !splashWindow.isDestroyed()) {
+        try { splashWindow.close() } catch {}
+    }
+    splashWindow = null
+}
+
+/** Windows: 原生标题栏按钮（最小化/最大化/关闭）随主站主题配色 */
+function registerWindowChromeIpc() {
+    ipcMain.handle('openalpha:window-chrome:theme', (event, input) => {
+        if (process.platform !== 'win32') return false
+        const win = BrowserWindow.fromWebContents(event.sender)
+        if (!win || win.isDestroyed()) return false
+        const frameUrl = event.senderFrame?.url || ''
+        if (!frameUrl.startsWith(CLOUD_URL)) return false
+        if (!input || typeof input !== 'object') return false
+        const { color, symbolColor } = input
+        const hex = /^#[0-9a-f]{6}$/i
+        if (typeof color !== 'string' || !hex.test(color)) return false
+        if (typeof symbolColor !== 'string' || !hex.test(symbolColor)) return false
+        try {
+            win.setTitleBarOverlay({
+                color,
+                symbolColor,
+                height: TITLE_BAR_HEIGHT,
+            })
+            return true
+        } catch {
+            return false
+        }
+    })
+}
+
+function createWindow() {
+    const saved = loadWindowState()
+    const isWin = process.platform === 'win32'
+    const isMac = process.platform === 'darwin'
+    const win = new BrowserWindow({
+        width: saved?.width ?? 1320,
+        height: saved?.height ?? 860,
+        ...(Number.isFinite(saved?.x) && Number.isFinite(saved?.y)
+            ? { x: saved.x, y: saved.y }
+            : {}),
+        minWidth: 1060,
+        minHeight: 720,
+        show: false,
+        backgroundColor: '#000000',
+        title: 'OpenAlpha',
+        ...(isWin ? {
+            titleBarStyle: 'hidden',
+            titleBarOverlay: {
+                color: nativeTheme.shouldUseDarkColors ? '#000000' : '#ffffff',
+                symbolColor: nativeTheme.shouldUseDarkColors ? '#ffffff' : '#111111',
+                height: TITLE_BAR_HEIGHT,
+            },
+        } : {}),
+        ...(isMac ? {
+            titleBarStyle: 'hiddenInset',
+            trafficLightPosition: { x: 16, y: 14 },
+        } : {}),
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             contextIsolation: true,
@@ -408,8 +518,29 @@ function createWindow() {
         },
     })
 
+    if (saved?.isMaximized) {
+        try { win.maximize() } catch {}
+    }
+    win.once('ready-to-show', () => {
+        win.show()
+        closeSplashWindow()
+    })
+
+    // 记忆窗口尺寸/位置（400ms 防抖，避免拖拽时频繁写盘）
+    let saveStateTimer = null
+    const scheduleSaveState = () => {
+        if (saveStateTimer) clearTimeout(saveStateTimer)
+        saveStateTimer = setTimeout(() => {
+            saveStateTimer = null
+            saveWindowState(win)
+        }, 400)
+    }
+    win.on('resize', scheduleSaveState)
+    win.on('move', scheduleSaveState)
+
     // cloud 模式关闭窗口 = 隐藏到托盘(确认卡通知仍会弹)；真正退出走托盘菜单
     win.on('close', (e) => {
+        saveWindowState(win)
         if (DESKTOP_MODE === 'cloud' && !isQuitting) {
             e.preventDefault()
             win.hide()
@@ -442,6 +573,7 @@ if (!gotLock) {
         if (windows.length > 0) {
             const win = windows[0]
             if (win.isMinimized()) win.restore()
+            if (!win.isVisible()) win.show()
             win.focus()
         }
     })
@@ -486,7 +618,12 @@ if (!gotLock) {
         }
 
         logToFile(`[OpenAlpha] cloud 模式：${CLOUD_URL}`)
+        registerWindowChromeIpc()
+        createSplashWindow()
         const win = createWindow()
+        // 兜底：极端情况下页面一直不 ready 也别让启动页常驻
+        setTimeout(closeSplashWindow, 20_000)
+        win.webContents.once('did-fail-load', () => closeSplashWindow())
         await startCloudMode(win)
     })
 

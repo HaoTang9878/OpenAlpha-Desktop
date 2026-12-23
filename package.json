@@ -1,7 +1,7 @@
 {
     "name": "openalpha-desktop",
     "productName": "OpenAlpha",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "OpenAlpha 桌面端——AI 交易助手（设备授权 + 云端连接）",
     "main": "electron/main.js",
     "license": "AGPL-3.0-only",
