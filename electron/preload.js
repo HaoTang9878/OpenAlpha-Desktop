@@ -31,6 +31,34 @@ ipcRenderer.on('openalpha:updater:status', (_event, status) => {
     }
 })
 
+// 浏览器授权结果：主进程在轮询到 approved/失败时推送。
+// 与 deep-link 同款语义：若事件到达时尚无订阅者，先入队；首个订阅者订阅时
+// 一次性排空（排空后不再回放，避免登出后回到登录页又被旧结果触发）。
+const authApprovedHandlers = new Set()
+const authErrorHandlers = new Set()
+const authApprovedQueue = []
+const authErrorQueue = []
+ipcRenderer.on('openalpha:auth:approved', (_event, payload) => {
+    // 一次授权成功即作废此前的错误排队，避免旧错误在新会话里回放
+    authErrorQueue.length = 0
+    if (authApprovedHandlers.size === 0) {
+        authApprovedQueue.push(payload || {})
+        return
+    }
+    for (const handler of authApprovedHandlers) {
+        try { handler(payload || {}) } catch {}
+    }
+})
+ipcRenderer.on('openalpha:auth:error', (_event, payload) => {
+    if (authErrorHandlers.size === 0) {
+        authErrorQueue.push(payload || {})
+        return
+    }
+    for (const handler of authErrorHandlers) {
+        try { handler(payload || {}) } catch {}
+    }
+})
+
 /** 读取主进程真实版本；失败时退回构建期注入的 npm 版本 */
 function readAppVersion() {
     try {
@@ -69,6 +97,36 @@ contextBridge.exposeInMainWorld('openalpha', {
             }
         }
         return () => { deepLinkHandlers.delete(handler) }
+    },
+    // 浏览器授权（Minara 式 OAuth）：点登录 → 系统浏览器授权 → 主进程轮询
+    auth: {
+        // 发起授权：主进程 POST /api/device/start + 打开系统浏览器 + 启动轮询
+        // 返回是否发起成功、授权页地址与失败原因。
+        start: () => ipcRenderer.invoke('openalpha:auth:start'),
+        // 授权成功订阅（返回取消订阅函数）；订阅时排空错过的排队事件
+        onApproved: (handler) => {
+            if (typeof handler !== 'function') return () => {}
+            authApprovedHandlers.add(handler)
+            if (authApprovedQueue.length > 0) {
+                const queued = authApprovedQueue.splice(0)
+                for (const payload of queued) {
+                    try { handler(payload) } catch {}
+                }
+            }
+            return () => { authApprovedHandlers.delete(handler) }
+        },
+        // 授权失败/拒绝/超时订阅（返回取消订阅函数）；同样排空排队
+        onError: (handler) => {
+            if (typeof handler !== 'function') return () => {}
+            authErrorHandlers.add(handler)
+            if (authErrorQueue.length > 0) {
+                const queued = authErrorQueue.splice(0)
+                for (const payload of queued) {
+                    try { handler(payload) } catch {}
+                }
+            }
+            return () => { authErrorHandlers.delete(handler) }
+        },
     },
     // 自动更新提示：状态订阅 / 立即重启安装
     updater: {

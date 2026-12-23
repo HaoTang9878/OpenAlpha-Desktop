@@ -3,13 +3,13 @@
  *
  * 两种运行模式（OPENALPHA_DESKTOP_MODE，默认 cloud）：
  *
- *  1. cloud（公测分发版, 2026-09-21 M1）
+ *  1. cloud（公测分发版；2026-12-24 起改为 Minara 式浏览器授权流）
  *     - 不内嵌后端，直接连 openalpha.top（或 OPENALPHA_CLOUD_URL 覆盖）
- *     - 首次启动走设备授权（RFC 8628 简化版）：
- *         主进程 POST /api/device/start → 窗口加载 /activate?dc=…
- *         → 用户登录并确认 → 主进程 poll 拿到长效凭证
- *         → safeStorage 加密存 userData → 进入 /app/welcome
- *     - 后续启动用凭证 /api/device/refresh 静默续期（轮换语义）
+ *     - 启动只加载 /login 桌面登录卡片，**不**自动发起授权
+ *     - 用户点「登录」→ 主进程 POST /api/device/start → 系统浏览器打开授权页
+ *       → 主进程轮询 /api/device/poll 拿到 refreshToken
+ *       → 注入 oa_refresh HttpOnly Cookie + safeStorage 存凭证 → 进入 /app/welcome
+ *     - 后续启动：本机凭证直接注入 Cookie，由 Web 端 /api/auth/refresh 恢复会话
  *     - 设备可在网页端「已授权设备」吊销
  *
  *  2. local（内部版）
@@ -29,7 +29,7 @@ try {
 } catch {}
 
 const {
-    app, BrowserWindow, shell, safeStorage,
+    app, BrowserWindow, shell, safeStorage, session,
     Tray, Menu, Notification, globalShortcut,
     ipcMain, nativeTheme,
 } = require('electron')
@@ -39,6 +39,11 @@ const http = require('http')
 const DESKTOP_MODE = (process.env.OPENALPHA_DESKTOP_MODE || 'cloud').toLowerCase()
 const CLOUD_URL = (process.env.OPENALPHA_CLOUD_URL || 'https://openalpha.top')
     .replace(/\/+$/, '')
+
+// 云端主机名（注入 oa_refresh Cookie 时用；与 CLOUD_URL 同源，不含端口）
+const CLOUD_HOST = (() => {
+    try { return new URL(CLOUD_URL).hostname } catch { return 'openalpha.top' }
+})()
 
 // Express 后端端口（仅 local 模式使用）
 const EXPRESS_PORT = 12345
@@ -122,7 +127,7 @@ function logToFile(msg) {
 // ── 云端模式：设备授权 ─────────────────────────────
 
 const AUTH_FILE = () => path.join(app.getPath('userData'), 'device-auth.json')
-let pollTimer = null
+let authPollTimer = null
 
 // ── M2 桌面体验: 托盘/快捷键/确认卡通知 ──
 const ICON_PATH = path.join(__dirname, 'icon.png')
@@ -195,55 +200,206 @@ function loadCredential() {
     }
 }
 
-/** 用已存凭证静默续期；成功返回新 refreshToken（轮换后必须回存） */
+/** Refresh Cookie 有效期（7 天，与 web/api/lib/jwt.ts REFRESH_TOKEN_TTL_SECONDS 对齐） */
+const REFRESH_COOKIE_TTL_SECONDS = 7 * 24 * 60 * 60
+
+/**
+ * 把 refreshToken 注入 defaultSession 的 oa_refresh HttpOnly Cookie。
+ *
+ * 与 web/api/lib/auth-cookie.ts 下发的一致：name=oa_refresh、path=/api/auth、
+ * SameSite=Lax、secure。注入后 Web 端启动时的 /api/auth/refresh 即可凭 Cookie
+ * 恢复会话——刷新页面/重开窗口都无需再授权。
+ *
+ * @returns {Promise<boolean>} 是否写入成功（失败不抛，仅记日志）
+ */
+async function injectRefreshCookie(refreshToken) {
+    if (typeof refreshToken !== 'string' || !refreshToken) return false
+    try {
+        // Host-only（不传 domain）——必须与 web/api/lib/auth-cookie.ts 下发的一致：
+        // 该模块明确「Domain：不设置（host-only）」。若这里显式传 domain，
+        // Chromium 会存成 domain-cookie，与 Web 端自建的 host-only cookie
+        // 变成两个同名同 path 的 cookie，请求会同时带上、服务端读到哪个不确定。
+        // secure=true 只对 https 生效（cloud 模式固定 https；local 模式不走本路径）。
+        await session.defaultSession.cookies.set({
+            url: CLOUD_URL,
+            name: 'oa_refresh',
+            value: refreshToken,
+            path: '/api/auth',
+            secure: true,
+            httpOnly: true,
+            sameSite: 'lax',
+            expirationDate: Math.floor(Date.now() / 1000) + REFRESH_COOKIE_TTL_SECONDS,
+        })
+        return true
+    } catch (e) {
+        logToFile(`[OpenAlpha] 注入 oa_refresh Cookie 失败: ${e.message}`)
+        return false
+    }
+}
+
+/**
+ * 读取当前 oa_refresh Cookie（与 Web 端共用同一份凭证）。
+ * 只认 host-only 且 domain 等于云端主机名的那个，避免与历史 domain-cookie 混淆。
+ */
+async function readRefreshCookie() {
+    try {
+        const list = await session.defaultSession.cookies.get({ name: 'oa_refresh' })
+        const hit = (list || []).find(
+            (c) => !c.domain || c.domain === CLOUD_HOST || c.domain === `.${CLOUD_HOST}`,
+        )
+        return hit && typeof hit.value === 'string' && hit.value ? hit.value : null
+    } catch (e) {
+        logToFile(`[OpenAlpha] 读取 oa_refresh Cookie 失败: ${e.message}`)
+        return null
+    }
+}
+
+/**
+ * 当前有效 refresh 凭证：优先共享 Cookie（与 webview 同源、同 session），
+ * 退回 safeStorage 文件。**不能**只认文件——Web 端会在页内轮换 Cookie，
+ * 文件里的副本轮换后会过时而与真正生效的会话脱节。
+ */
+async function currentRefreshToken() {
+    const cookieToken = await readRefreshCookie()
+    if (cookieToken) return cookieToken
+    return loadCredential()
+}
+
+/**
+ * 刷新当前桌面会话：token 取自共享 Cookie（退回文件），成功后把新 refreshToken
+ * 写回 Cookie + safeStorage，保持三处（Cookie / 文件 / 服务端 session）一致。
+ *
+ * 为什么写回 Cookie：服务端 /api/device/refresh 与 Web 端 /api/auth/refresh
+ * 轮换的是**同一个 session sid**（session-store.rotateSession），而 Electron
+ * 主进程与 webview 共用 session.defaultSession 的 Cookie jar。若主进程只把新
+ * token 存文件、不回写 Cookie，webview 手里就是已过期的旧 token，用户会被
+ * 周期性登出。以 Cookie 为唯一真相源即消除该冲突。
+ *
+ * @returns {Promise<string|null>} 新 accessToken（失败 null）
+ */
 async function trySilentRefresh() {
-    const token = loadCredential()
+    const token = await currentRefreshToken()
     if (!token) return null
     try {
         const r = await cloudPost('/api/device/refresh', { refresh_token: token })
         if (r.status === 200 && r.body?.data?.refreshToken) {
-            saveCredential(r.body.data.refreshToken)
-            latestAccessToken = r.body.data.accessToken
+            const next = r.body.data.refreshToken
+            saveCredential(next)
+            await injectRefreshCookie(next)
+            latestAccessToken = r.body.data.accessToken || null
             return latestAccessToken
         }
-        logToFile(`[OpenAlpha] 静默续期失败(${r.status})，转入设备配对`)
+        logToFile(`[OpenAlpha] 静默续期失败(${r.status})，需重新授权`)
     } catch (e) {
         logToFile(`[OpenAlpha] 静默续期异常: ${e.message}`)
     }
     return null
 }
 
-/** 轮询配对结果；成功后保存凭证并回调进入主界面 */
-function startPolling(deviceCode, win, onDone) {
+/** 向渲染进程推送授权失败原因（窗口可能已销毁，退回主窗口） */
+function sendAuthError(win, reason) {
+    const target = win && !win.isDestroyed() ? win : mainWindow
+    try {
+        target?.webContents?.send('openalpha:auth:error', {
+            reason: String(reason || '授权失败'),
+        })
+    } catch {}
+}
+
+/**
+ * 浏览器授权轮询（Minara 式 OAuth）：每 3s 查一次 /api/device/poll，
+ * 用户在系统浏览器里完成授权后，首次 approved 会带回 refreshToken。
+ *   - approved：存凭证 + 注入 Cookie + 通知渲染进程 → 进 /app/welcome
+ *   - denied/expired/超时(15min)：停止并推送 openalpha:auth:error
+ *   - pending：继续轮询；网络异常：记日志但继续（瞬时抖动不该中断授权）
+ */
+function startDeviceAuthPolling(deviceCode, win) {
+    if (authPollTimer) clearInterval(authPollTimer)
     let elapsed = 0
-    pollTimer = setInterval(async () => {
+    authPollTimer = setInterval(async () => {
         elapsed += 3
         if (elapsed > 15 * 60) {
-            clearInterval(pollTimer)
-            logToFile('[OpenAlpha] 配对轮询超时(15min)')
+            clearInterval(authPollTimer)
+            authPollTimer = null
+            logToFile('[OpenAlpha] 授权轮询超时(15min)')
+            sendAuthError(win, '授权超时，请重试')
             return
         }
         try {
             const r = await cloudPost('/api/device/poll', { device_code: deviceCode })
-            if (r.status === 200 && r.body?.data?.status === 'ok') {
-                clearInterval(pollTimer)
-                pollTimer = null
-                saveCredential(r.body.data.refreshToken)
-                latestAccessToken = r.body.data.accessToken
-                logToFile(`[OpenAlpha] 设备授权完成: ${r.body.data.username}`)
+            const data = r.body?.data || {}
+            const status = data.status
+            if (r.status === 200 && status === 'approved') {
+                clearInterval(authPollTimer)
+                authPollTimer = null
+                if (typeof data.refreshToken !== 'string' || !data.refreshToken) {
+                    logToFile('[OpenAlpha] 授权 approved 但缺少 refreshToken')
+                    sendAuthError(win, '授权响应异常，请重试')
+                    return
+                }
+                saveCredential(data.refreshToken)
+                await injectRefreshCookie(data.refreshToken)
+                latestAccessToken = data.accessToken || null
+                logToFile('[OpenAlpha] 浏览器授权完成，凭证已注入')
                 startDesktopEnhancements()
-                onDone()
+                const target = win && !win.isDestroyed() ? win : mainWindow
+                // 导航判断点：**交给渲染进程**（见 startCloudMode 注释）。主进程只
+                // 推送 approved；渲染进程据此 bootstrap 后进 /app/welcome。主进程不
+                // 再 loadURL —— 避免「主进程整页重载」与「渲染进程 SPA 跳转」两条
+                // 导航路径竞争，也避免对同一个轮换中的 session 触发两次 refresh。
+                try {
+                    target?.webContents?.send('openalpha:auth:approved', {
+                        user: data.user || null,
+                    })
+                } catch {}
+                return
             }
-            // pending → 继续轮询；404/expired → 停止（用户可刷新配对页重来）
-            if (r.status === 404) {
-                clearInterval(pollTimer)
-                pollTimer = null
-                logToFile('[OpenAlpha] 配对已过期，等待用户重新发起')
+            if (status === 'denied') {
+                clearInterval(authPollTimer)
+                authPollTimer = null
+                logToFile('[OpenAlpha] 用户拒绝授权')
+                sendAuthError(win, '授权被拒绝')
+                return
             }
+            if (status === 'expired' || r.status === 404) {
+                clearInterval(authPollTimer)
+                authPollTimer = null
+                logToFile('[OpenAlpha] 授权码已过期')
+                sendAuthError(win, '授权已过期，请重试')
+                return
+            }
+            // pending / 其它 → 继续轮询
         } catch (e) {
-            logToFile(`[OpenAlpha] 轮询异常: ${e.message}`)
+            logToFile(`[OpenAlpha] 授权轮询异常: ${e.message}`)
         }
     }, 3000)
+}
+
+/**
+ * 发起浏览器授权：POST /api/device/start → 系统浏览器打开授权页 →
+ * 启动轮询。返回 {started, verifyUrl} 给渲染进程（用于按钮态）。
+ */
+async function startDeviceAuth(win) {
+    try {
+        const r = await cloudPost('/api/device/start', {
+            deviceName: `${os.hostname() || 'Desktop'}`,
+        })
+        const data = r.body?.data || {}
+        if (r.status !== 200 || !data.device_code || !data.verify_url) {
+            const reason = r.body?.error || r.body?.message || `授权服务不可用(${r.status})`
+            logToFile(`[OpenAlpha] device/start 失败(${r.status})`)
+            sendAuthError(win, reason)
+            return { started: false, error: reason }
+        }
+        await shell.openExternal(data.verify_url)
+        logToFile('[OpenAlpha] 已打开浏览器授权页')
+        startDeviceAuthPolling(data.device_code, win)
+        return { started: true, verifyUrl: data.verify_url }
+    } catch (e) {
+        logToFile(`[OpenAlpha] 授权发起异常: ${e.message}`)
+        sendAuthError(win, e.message)
+        return { started: false, error: e.message }
+    }
 }
 
 /** 主进程 GET 云端 API（带设备 accessToken） */
@@ -348,44 +504,50 @@ function startDesktopEnhancements() {
     }
     // 待确认通知轮询
     startPendingPoller()
-    // 令牌保活: 每 10 分钟静默续期(accessToken TTL 15 分钟)
+    // 令牌保活: 每 10 分钟刷新会话(service端 refresh token 7 天滚动)。
+    // 刷新取自共享 Cookie 并写回 Cookie+文件，与 webview 的 /api/auth/refresh
+    // 共用同一 session（服务端 60s 宽限窗口避免并发刷新互踢）。
     if (!tokenRefreshTimer) {
         tokenRefreshTimer = setInterval(() => { void trySilentRefresh() }, 10 * 60 * 1000)
     }
 }
 
-/** cloud 模式启动：续期或配对，然后进入 AI 对话主界面 */
+/**
+ * cloud 模式启动：有有效凭证则恢复会话进主界面，否则加载 /login 桌面登录卡片。
+ *
+ * 关键（2026-12-24）：**不再**在启动时自动发起设备配对/跳授权页。
+ * 授权由用户在登录卡片上点「登录」触发（openalpha:auth:start IPC）。
+ */
 async function startCloudMode(win) {
     // 托盘/全局快捷键在任何 cloud 启动路径都必须先就绪：关闭窗口会 hide 到托盘，
-    // 若托盘未创建（例如 device 端点缺失回退网页登录时）则窗口将无法恢复。
-    // 该函数幂等（内部判空），可在各路径重复调用。
+    // 若托盘未创建则窗口将无法恢复。该函数幂等（内部判空）。
     startDesktopEnhancements()
-    const accessToken = await trySilentRefresh()
-    if (accessToken) {
-        logToFile('[OpenAlpha] 设备凭证有效，进入主界面')
-        win.loadURL(CLOUD_URL + POST_AUTH_PATH)
-        return
-    }
-    // 发起配对：主进程 start → 窗口加载 /activate（用户登录+确认）
-    try {
-        const r = await cloudPost('/api/device/start', {
-            deviceName: `${os.hostname() || 'Desktop'}`,
-        })
-        if (r.status !== 200) {
-            logToFile(`[OpenAlpha] device/start 失败(${r.status})，退回网页登录模式`)
-            win.loadURL(CLOUD_URL + '/login')
+    // 恢复判断点：token 取自共享 Cookie（退回 safeStorage 文件）；先注入 Cookie
+    // 保证 webview 的 /api/auth/refresh 也能用，再向服务端验证并轮换（写回 Cookie+文件）。
+    const token = await currentRefreshToken()
+    if (token) {
+        await injectRefreshCookie(token)
+        const accessToken = await trySilentRefresh()
+        if (accessToken) {
+            logToFile('[OpenAlpha] 凭证有效，恢复会话进入主界面')
+            win.loadURL(CLOUD_URL + POST_AUTH_PATH)
             return
         }
-        const { device_code, verify_url } = r.body.data
-        logToFile('[OpenAlpha] 已发起设备配对，加载授权页')
-        win.loadURL(CLOUD_URL + verify_url)
-        startPolling(device_code, win, () => {
-            win.loadURL(CLOUD_URL + POST_AUTH_PATH)
-        })
-    } catch (e) {
-        logToFile(`[OpenAlpha] 配对发起异常: ${e.message}，退回网页登录模式`)
-        win.loadURL(CLOUD_URL + '/login')
+        // 凭证失效（会话过期/被吊销）：不主动清 Cookie —— 交由 Web 端 bootstrap
+        // 判定匿名并渲染登录卡片；下次授权成功会覆盖为新 token（fail-closed：
+        // 网络抖动不销毁会话，仅本次进不了主界面）。
     }
+    logToFile('[OpenAlpha] 无有效凭证，加载桌面登录卡片')
+    win.loadURL(CLOUD_URL + '/login')
+}
+
+/** 注册登录授权相关 IPC（仅 cloud 模式实际使用） */
+function registerAuthIpc() {
+    // 用户在登录卡片点「登录」→ 主进程发起浏览器授权并轮询
+    ipcMain.handle('openalpha:auth:start', async (event) => {
+        const win = BrowserWindow.fromWebContents(event.sender) || mainWindow
+        return startDeviceAuth(win)
+    })
 }
 
 // ── local 模式（保留原内嵌 Express 路径） ───────────────────
@@ -691,6 +853,7 @@ if (!gotLock) {
         registerAppInfoIpc()
         registerWindowChromeIpc()
         registerUpdaterIpc()
+        registerAuthIpc()
         const initialDeepLink = findDeepLinkArg(process.argv)
         if (initialDeepLink) pendingDeepLink = parseDeepLink(initialDeepLink)
 
@@ -763,7 +926,7 @@ if (!gotLock) {
 
     app.on('before-quit', () => {
         isQuitting = true
-        if (pollTimer) clearInterval(pollTimer)
+        if (authPollTimer) clearInterval(authPollTimer)
         if (pendingPollTimer) clearInterval(pendingPollTimer)
         if (tokenRefreshTimer) clearInterval(tokenRefreshTimer)
         globalShortcut.unregisterAll()
