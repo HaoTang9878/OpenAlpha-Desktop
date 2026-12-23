@@ -45,6 +45,63 @@ const EXPRESS_PORT = 12345
 const READY_TIMEOUT_MS = 30000
 /** Windows 无边框窗口原生标题栏按钮覆盖层高度（与 web 端 DesktopTitleBar 对齐） */
 const TITLE_BAR_HEIGHT = 44
+const APP_PROTOCOL = 'openalpha'
+
+let mainWindow = null
+let pendingDeepLink = null
+let updaterStatus = null
+let autoUpdaterRef = null
+
+/** 注册 openalpha:// 协议（Windows/Linux/macOS 通用） */
+function registerProtocolClient() {
+    try {
+        if (process.defaultApp && process.argv.length >= 2) {
+            app.setAsDefaultProtocolClient(APP_PROTOCOL, process.execPath, [path.resolve(process.argv[1])])
+        } else {
+            app.setAsDefaultProtocolClient(APP_PROTOCOL)
+        }
+    } catch (e) {
+        logToFile(`[OpenAlpha] 注册 ${APP_PROTOCOL}:// 协议失败: ${e.message}`)
+    }
+}
+
+/**
+ * openalpha://app/strategy-dev?id=1 → /app/strategy-dev?id=1
+ * 仅接受站内相对路径（防开放重定向）
+ */
+function parseDeepLink(rawUrl) {
+    if (typeof rawUrl !== 'string' || !rawUrl.startsWith(APP_PROTOCOL + '://')) return null
+    try {
+        const u = new URL(rawUrl)
+        const host = u.hostname || ''
+        const pathname = (u.pathname || '').replace(/^\/+/, '')
+        let target = '/' + [host, pathname].filter(Boolean).join('/')
+        target = target.replace(/\/{2,}/g, '/')
+        if (!/^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*$/.test(target)) return null
+        return target + (u.search || '') + (u.hash || '')
+    } catch {
+        return null
+    }
+}
+
+function findDeepLinkArg(argv) {
+    if (!Array.isArray(argv)) return null
+    return argv.find((arg) => typeof arg === 'string' && arg.startsWith(APP_PROTOCOL + '://')) || null
+}
+
+function dispatchDeepLink(rawUrl) {
+    const target = parseDeepLink(rawUrl)
+    if (!target) return
+    const win = mainWindow
+    if (!win || win.isDestroyed()) {
+        pendingDeepLink = target
+        return
+    }
+    if (win.isMinimized()) win.restore()
+    if (!win.isVisible()) win.show()
+    win.focus()
+    try { win.webContents.send('openalpha:deep-link', target) } catch {}
+}
 
 /**
  * 写日志到文件（%APPDATA%/OpenAlpha/main.log + 系统临时目录）
@@ -484,6 +541,25 @@ function registerWindowChromeIpc() {
     })
 }
 
+function sendUpdaterStatus(status) {
+    const win = mainWindow
+    if (!win || win.isDestroyed()) return
+    try { win.webContents.send('openalpha:updater:status', status) } catch {}
+}
+
+function registerUpdaterIpc() {
+    ipcMain.handle('openalpha:updater:status', () => updaterStatus)
+    ipcMain.handle('openalpha:updater:install', () => {
+        if (!autoUpdaterRef) return false
+        try {
+            autoUpdaterRef.quitAndInstall()
+            return true
+        } catch {
+            return false
+        }
+    })
+}
+
 function createWindow() {
     const saved = loadWindowState()
     const isWin = process.platform === 'win32'
@@ -516,6 +592,15 @@ function createWindow() {
             contextIsolation: true,
             nodeIntegration: false,
         },
+    })
+    mainWindow = win
+    win.on('closed', () => { if (mainWindow === win) mainWindow = null })
+    win.webContents.on('did-finish-load', () => {
+        if (pendingDeepLink) {
+            const target = pendingDeepLink
+            pendingDeepLink = null
+            try { win.webContents.send('openalpha:deep-link', target) } catch {}
+        }
     })
 
     if (saved?.isMaximized) {
@@ -568,7 +653,7 @@ const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
     app.quit()
 } else {
-    app.on('second-instance', () => {
+    app.on('second-instance', (_event, argv) => {
         const windows = BrowserWindow.getAllWindows()
         if (windows.length > 0) {
             const win = windows[0]
@@ -576,23 +661,51 @@ if (!gotLock) {
             if (!win.isVisible()) win.show()
             win.focus()
         }
+        const deepLink = findDeepLinkArg(argv)
+        if (deepLink) dispatchDeepLink(deepLink)
+    })
+
+    // macOS：openalpha:// 深链通过 open-url 事件进入（需在 ready 前注册）
+    app.on('open-url', (event, rawUrl) => {
+        event.preventDefault()
+        dispatchDeepLink(rawUrl)
     })
 
     app.whenReady().then(async () => {
+        registerProtocolClient()
+        registerWindowChromeIpc()
+        registerUpdaterIpc()
+        const initialDeepLink = findDeepLinkArg(process.argv)
+        if (initialDeepLink) pendingDeepLink = parseDeepLink(initialDeepLink)
+
         // 自动更新(需 electron-updater,缺失时静默跳过)
         try {
             const { autoUpdater } = require('electron-updater')
+            autoUpdaterRef = autoUpdater
             autoUpdater.autoDownload = false
             autoUpdater.on('update-available', (info) => {
                 logToFile(`[OpenAlpha] 发现新版本: ${info.version}`)
+                updaterStatus = { phase: 'downloading', version: info.version, percent: 0 }
+                sendUpdaterStatus(updaterStatus)
                 autoUpdater.downloadUpdate()
             })
-            autoUpdater.on('update-downloaded', () => {
-                logToFile('[OpenAlpha] 更新已下载,退出时安装')
-                autoUpdater.quitAndInstall()
+            autoUpdater.on('download-progress', (progress) => {
+                updaterStatus = {
+                    phase: 'downloading',
+                    version: updaterStatus?.version,
+                    percent: Math.round(Number(progress?.percent) || 0),
+                }
+                sendUpdaterStatus(updaterStatus)
+            })
+            autoUpdater.on('update-downloaded', (info) => {
+                logToFile(`[OpenAlpha] 更新已下载(${info?.version || ''})，等待用户确认安装`)
+                updaterStatus = { phase: 'downloaded', version: info?.version }
+                sendUpdaterStatus(updaterStatus)
             })
             autoUpdater.on('error', (err) => {
                 logToFile(`[OpenAlpha] 自动更新错误: ${err.message}`)
+                updaterStatus = { phase: 'error', message: err?.message || 'update error' }
+                sendUpdaterStatus(updaterStatus)
             })
             autoUpdater.checkForUpdates()
         } catch {
@@ -618,7 +731,6 @@ if (!gotLock) {
         }
 
         logToFile(`[OpenAlpha] cloud 模式：${CLOUD_URL}`)
-        registerWindowChromeIpc()
         createSplashWindow()
         const win = createWindow()
         // 兜底：极端情况下页面一直不 ready 也别让启动页常驻

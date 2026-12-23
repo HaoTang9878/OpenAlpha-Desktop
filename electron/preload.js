@@ -5,10 +5,31 @@
  * 渲染进程通过 window.openalpha 访问，不直接 require Node 模块。
  */
 
-const { contextBridge } = require('electron')
+const { contextBridge, ipcRenderer } = require('electron')
 
-// 暴露给前端的安全 API（目前为空，后续可扩展窗口控制等）
-const { ipcRenderer } = require('electron')
+// 深链：主进程发来的站内路径；若渲染进程尚未订阅，先排队等待 App 挂载后消费
+const deepLinkHandlers = new Set()
+const deepLinkQueue = []
+ipcRenderer.on('openalpha:deep-link', (_event, target) => {
+    if (typeof target !== 'string' || !target) return
+    if (deepLinkHandlers.size === 0) {
+        deepLinkQueue.push(target)
+        return
+    }
+    for (const handler of deepLinkHandlers) {
+        try { handler(target) } catch {}
+    }
+})
+
+// 自动更新状态：主进程推送 + 渲染进程主动取一次
+const updaterHandlers = new Set()
+let updaterState = null
+ipcRenderer.on('openalpha:updater:status', (_event, status) => {
+    updaterState = status
+    for (const handler of updaterHandlers) {
+        try { handler(status) } catch {}
+    }
+})
 
 contextBridge.exposeInMainWorld('openalpha', {
     // 获取应用版本
@@ -26,4 +47,36 @@ contextBridge.exposeInMainWorld('openalpha', {
     // 主站主题切换时同步原生标题栏按钮配色（仅 Windows 有效）
     setTitleBarOverlay: (payload) =>
         ipcRenderer.invoke('openalpha:window-chrome:theme', payload),
+    // 深链 openalpha://… → 站内路径（返回取消订阅函数）
+    onDeepLink: (handler) => {
+        if (typeof handler !== 'function') return () => {}
+        deepLinkHandlers.add(handler)
+        if (deepLinkQueue.length > 0) {
+            const queued = deepLinkQueue.splice(0)
+            for (const target of queued) {
+                try { handler(target) } catch {}
+            }
+        }
+        return () => { deepLinkHandlers.delete(handler) }
+    },
+    // 自动更新提示：状态订阅 / 立即重启安装
+    updater: {
+        getStatus: async () => {
+            try {
+                const status = await ipcRenderer.invoke('openalpha:updater:status')
+                return status ?? updaterState
+            } catch {
+                return updaterState
+            }
+        },
+        onStatus: (handler) => {
+            if (typeof handler !== 'function') return () => {}
+            updaterHandlers.add(handler)
+            if (updaterState) {
+                try { handler(updaterState) } catch {}
+            }
+            return () => { updaterHandlers.delete(handler) }
+        },
+        install: () => ipcRenderer.invoke('openalpha:updater:install'),
+    },
 })
