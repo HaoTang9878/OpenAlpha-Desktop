@@ -81,7 +81,7 @@ contextBridge.exposeInMainWorld('openalpha', {
     // 桌面壳能力：Windows 无边框窗口 + 原生标题栏按钮覆盖层
     desktop: {
         titleBarOverlay: process.platform === 'win32',
-        titleBarHeight: process.platform === 'win32' ? 44 : 0,
+        titleBarHeight: process.platform === 'win32' ? 32 : 0,
     },
     // 主站主题切换时同步原生标题栏按钮配色（仅 Windows 有效）
     setTitleBarOverlay: (payload) =>

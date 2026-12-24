@@ -48,8 +48,8 @@ const CLOUD_HOST = (() => {
 // Express 后端端口（仅 local 模式使用）
 const EXPRESS_PORT = 12345
 const READY_TIMEOUT_MS = 30000
-/** Windows 无边框窗口原生标题栏按钮覆盖层高度（与 web 端 DesktopTitleBar 对齐） */
-const TITLE_BAR_HEIGHT = 44
+/** Windows 无边框窗口原生标题栏按钮覆盖层高度（v0.6.2 起 32px，与 web 端 DesktopTitleBar 对齐） */
+const TITLE_BAR_HEIGHT = 32
 /** 登录成功后的落地页：桌面欢迎页（英雄标题 + 三张入口卡 + 壁纸入口） */
 const POST_AUTH_PATH = '/app/welcome'
 const APP_PROTOCOL = 'openalpha'
