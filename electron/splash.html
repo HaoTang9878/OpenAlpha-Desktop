@@ -24,88 +24,46 @@
       body {
         -webkit-app-region: drag;
         position: relative;
-      }
-      .ambient {
-        position: absolute;
-        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        /* 单道极淡辉光，保留品牌色但不喧宾夺主 */
         background:
-          radial-gradient(260px 220px at 16% 18%, rgba(16, 185, 129, 0.2), transparent 70%),
-          radial-gradient(280px 250px at 86% 84%, rgba(56, 189, 248, 0.16), transparent 72%),
-          radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.045), transparent 58%);
-        pointer-events: none;
-      }
-      .grid {
-        position: absolute;
-        inset: 0;
-        opacity: 0.2;
-        background-image:
-          linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
-          linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
-        background-size: 42px 42px;
-        mask-image: radial-gradient(circle at 50% 40%, black 0%, transparent 76%);
-        -webkit-mask-image: radial-gradient(circle at 50% 40%, black 0%, transparent 76%);
-        pointer-events: none;
+          radial-gradient(300px 240px at 50% 46%, rgba(16, 185, 129, 0.07), transparent 70%),
+          #050506;
       }
       .splash {
-        position: relative;
-        z-index: 1;
-        height: 100%;
         display: flex;
         flex-direction: column;
         align-items: center;
-        justify-content: center;
-        padding: 34px;
-        animation: rise 420ms ease-out both;
+        animation: rise 380ms ease-out both;
       }
       .emblem {
-        position: relative;
-        width: 108px;
-        height: 108px;
+        width: 84px;
+        height: 84px;
         display: grid;
         place-items: center;
-        border-radius: 30px;
-        border: 1px solid rgba(255, 255, 255, 0.11);
-        background: linear-gradient(145deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.03));
+        border-radius: 24px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: linear-gradient(145deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.03));
         box-shadow:
-          0 26px 70px -24px rgba(16, 185, 129, 0.55),
-          inset 0 1px 0 rgba(255, 255, 255, 0.12);
-      }
-      .emblem::after {
-        content: "";
-        position: absolute;
-        inset: -1px;
-        border-radius: inherit;
-        background: linear-gradient(145deg, rgba(16, 185, 129, 0.22), transparent 45%, rgba(56, 189, 248, 0.18));
-        opacity: 0.55;
-        z-index: -1;
+          0 20px 54px -24px rgba(16, 185, 129, 0.5),
+          inset 0 1px 0 rgba(255, 255, 255, 0.1);
       }
       .emblem img {
-        width: 74px;
-        height: 74px;
+        width: 56px;
+        height: 56px;
         display: block;
       }
-      .eyebrow {
-        margin-top: 26px;
-        font-size: 10.5px;
-        font-weight: 600;
-        letter-spacing: 0.24em;
-        color: rgba(255, 255, 255, 0.42);
-      }
       .title {
-        margin-top: 10px;
-        font-size: 27px;
-        line-height: 1.15;
+        margin-top: 22px;
+        font-size: 21px;
         font-weight: 700;
-        letter-spacing: -0.025em;
-      }
-      .subtitle {
-        margin-top: 8px;
-        font-size: 12.5px;
-        color: rgba(255, 255, 255, 0.52);
+        letter-spacing: -0.02em;
       }
       .progress {
-        margin-top: 32px;
-        width: 188px;
+        margin-top: 26px;
+        width: 152px;
         height: 3px;
         border-radius: 999px;
         background: rgba(255, 255, 255, 0.09);
@@ -119,12 +77,6 @@
         background: linear-gradient(90deg, #10b981, #34d399 55%, #38bdf8);
         animation: slide 1.35s ease-in-out infinite;
       }
-      .status {
-        margin-top: 13px;
-        font-size: 11px;
-        letter-spacing: 0.08em;
-        color: rgba(255, 255, 255, 0.36);
-      }
       @keyframes slide {
         0% { transform: translateX(-130%); }
         100% { transform: translateX(330%); }
@@ -134,11 +86,9 @@
         to { opacity: 1; transform: translateY(0); }
       }
       @media (prefers-reduced-motion: reduce) {
-        .splash,
+        .splash { animation: none; }
         .progress i {
           animation: none;
-        }
-        .progress i {
           width: 62%;
           transform: translateX(32%);
         }
@@ -146,15 +96,10 @@
     </style>
   </head>
   <body>
-    <div class="ambient"></div>
-    <div class="grid"></div>
     <div class="splash">
       <div class="emblem"><img src="icon.png" alt="OpenAlpha" /></div>
-      <div class="eyebrow">OPENALPHA DESKTOP</div>
       <div class="title">OpenAlpha</div>
-      <div class="subtitle">打造你自己的华尔街</div>
       <div class="progress"><i></i></div>
-      <div class="status">正在启动工作台…</div>
     </div>
   </body>
 </html>
