@@ -282,7 +282,11 @@ async function trySilentRefresh() {
     if (!token) return null
     try {
         const r = await cloudPost('/api/device/refresh', { refresh_token: token })
-        if (r.status === 200 && r.body?.data?.refreshToken) {
+        // 与 /api/device/start、/api/device/poll 同属设备授权链路：成功只看
+        // 「任意 2xx」，不写死 200。业务字段（refreshToken）仍需存在，否则视为
+        // 失败——避免把「2xx 但响应体异常」误判为续期成功。
+        const ok = r.status >= 200 && r.status < 300
+        if (ok && r.body?.data?.refreshToken) {
             const next = r.body.data.refreshToken
             saveCredential(next)
             await injectRefreshCookie(next)
@@ -329,7 +333,10 @@ function startDeviceAuthPolling(deviceCode, win) {
             const r = await cloudPost('/api/device/poll', { device_code: deviceCode })
             const data = r.body?.data || {}
             const status = data.status
-            if (r.status === 200 && status === 'approved') {
+            // 任意 2xx 即视为有效响应：服务端对成功请求可能返回 200 或 201，
+            // 不能把状态码写死成单一值（历史上 201 曾被误判为失败）。
+            const ok = r.status >= 200 && r.status < 300
+            if (ok && status === 'approved') {
                 clearInterval(authPollTimer)
                 authPollTimer = null
                 if (typeof data.refreshToken !== 'string' || !data.refreshToken) {
@@ -385,7 +392,10 @@ async function startDeviceAuth(win) {
             deviceName: `${os.hostname() || 'Desktop'}`,
         })
         const data = r.body?.data || {}
-        if (r.status !== 200 || !data.device_code || !data.verify_url) {
+        // 成功判定只看「任意 2xx + 业务字段齐全」，不写死 200：服务端返回 201
+        // 也是合法成功（创建语义），写死单值会导致误报「授权服务不可用」。
+        const ok = r.status >= 200 && r.status < 300
+        if (!ok || !data.device_code || !data.verify_url) {
             const reason = r.body?.error || r.body?.message || `授权服务不可用(${r.status})`
             logToFile(`[OpenAlpha] device/start 失败(${r.status})`)
             sendAuthError(win, reason)
